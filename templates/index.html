@@ -661,8 +661,119 @@
             cursor: pointer;
             font-weight: 700;
         }
-        .modal-actions .btn-cancel { background: #475569; color: #fff; }
+        .btn-make-book {
+            border-color: var(--accent-cyan);
+        }
+        .btn-make-book.busy {
+            border-color: var(--accent-amber);
+            color: var(--accent-amber);
+        }
+        .modal-box select.ab-select {
+            width: 100%;
+            padding: 10px 12px;
+            background: var(--bg-base);
+            border: 1px solid var(--border-color);
+            border-radius: 6px;
+            color: var(--text-main);
+            font-size: 14px;
+            margin-bottom: 12px;
+            box-sizing: border-box;
+            font-family: inherit;
+        }
+        .modal-box select.ab-select:focus { outline: none; border-color: var(--accent-cyan); }
+        .modal-actions { flex-wrap: wrap; }
+        .modal-actions a.ab-link-btn {
+            padding: 9px 15px;
+            font-size: 13px;
+            border-radius: 6px;
+            border: none;
+            cursor: pointer;
+            font-weight: 700;
+            text-decoration: none;
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+        }
+        .modal-actions .btn-cancel { background: var(--bg-card); color: var(--text-main); border: 1px solid var(--border-color); }
         .modal-actions .btn-primary { background: var(--accent-cyan); color: var(--bg-base); }
+        .modal-actions .btn-danger { background: var(--accent-red); color: #ffffff; }
+        .ab-info-box {
+            background: var(--bg-card);
+            border: 1px solid var(--border-color);
+            border-radius: 8px;
+            padding: 10px 12px;
+            font-size: 13px;
+            color: var(--text-dim);
+            margin-bottom: 14px;
+            line-height: 1.5;
+        }
+        .ab-info-box strong { color: var(--text-main); }
+        .ab-field-label {
+            display: block;
+            font-size: 12px;
+            font-weight: 700;
+            color: var(--text-dim);
+            margin-bottom: 5px;
+        }
+        .ab-progress-wrap { margin: 12px 0; }
+        .ab-phase-row {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            font-size: 13px;
+            font-weight: 700;
+            margin-bottom: 8px;
+        }
+        .ab-percent { font-family: 'JetBrains Mono', monospace; color: var(--accent-cyan); }
+        .ab-progress-track {
+            width: 100%;
+            height: 14px;
+            background: var(--bg-base);
+            border: 1px solid var(--border-color);
+            border-radius: 999px;
+            overflow: hidden;
+        }
+        .ab-progress-fill {
+            height: 100%;
+            width: 0%;
+            background: linear-gradient(90deg, var(--accent-blue), var(--accent-cyan));
+            transition: width 0.35s ease;
+        }
+        .ab-stats-grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 8px;
+            margin-top: 12px;
+        }
+        .ab-stat-card {
+            background: var(--bg-card);
+            border: 1px solid var(--border-color);
+            border-radius: 8px;
+            padding: 8px 10px;
+        }
+        .ab-stat-label { font-size: 11px; color: var(--text-muted); margin-bottom: 3px; }
+        .ab-stat-val { font-family: 'JetBrains Mono', monospace; font-size: 13px; font-weight: 700; color: var(--text-main); }
+        .ab-preview {
+            margin-top: 10px;
+            padding: 8px 10px;
+            background: var(--bg-base);
+            border: 1px solid var(--border-color);
+            border-radius: 6px;
+            font-size: 12px;
+            color: var(--text-dim);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        .ab-error-box {
+            margin-top: 10px;
+            padding: 10px 12px;
+            background: var(--bg-card);
+            border: 1px solid var(--accent-red);
+            border-radius: 8px;
+            color: var(--accent-red);
+            font-size: 12.5px;
+        }
 
         /* ЗАКЛАДКИ (Компактный шрифт + превью + всплывающий текст) */
         .bookmark-item {
@@ -1159,6 +1270,9 @@
         <button class="icon-action-btn" id="eqToggleBtn" title="5-Band Equalizer">🎚️ EQ</button>
         <button class="icon-action-btn" id="sleepBtn" title="Sleep mode">🌙</button>
         <button class="icon-action-btn" id="lockBtn" style="color:var(--accent-amber);" title="Lock Screen">🔒</button>
+        <button class="icon-action-btn btn-make-book" id="makeBookBtn" type="button" title="Export loaded text as a single MP3 audiobook">
+            📚 <span id="makeBookBtnLabel" style="margin-left:4px; font-size:11px;">Book</span>
+        </button>
     </div>
 
     <!-- Выпадающие поповеры скорости и шрифта (вне карусели) -->
@@ -1254,6 +1368,70 @@
 </div>
 
 <audio id="audioPlayer"></audio>
+
+<!-- MODAL: Make Audiobook (MP3) -->
+<div class="modal-overlay hidden" id="audiobookModal">
+    <div class="modal-box">
+        <h3>📚 Export Audiobook (MP3)</h3>
+
+        <div class="ab-info-box" id="abInfoBox">
+            Book: <strong id="abBookTitle">—</strong><br>
+            Chunks: <strong id="abTotalChunks">0</strong> · Voice: <strong id="abVoiceLabel">—</strong>
+        </div>
+
+        <div id="abSetupSection">
+            <label class="ab-field-label" for="abPauseSelect">Pause between chunks</label>
+            <select id="abPauseSelect" class="ab-select">
+                <option value="0">No pause (0 ms)</option>
+                <option value="200">Short (200 ms)</option>
+                <option value="300" selected>Normal (300 ms)</option>
+                <option value="500">Long (500 ms)</option>
+            </select>
+        </div>
+
+        <div id="abProgressSection" style="display: none;">
+            <div class="ab-progress-wrap">
+                <div class="ab-phase-row">
+                    <span id="abPhaseText">Starting...</span>
+                    <span class="ab-percent" id="abPercentText">0%</span>
+                </div>
+                <div class="ab-progress-track">
+                    <div class="ab-progress-fill" id="abProgressFill"></div>
+                </div>
+            </div>
+
+            <div class="ab-stats-grid">
+                <div class="ab-stat-card">
+                    <div class="ab-stat-label">Synthesized / Left</div>
+                    <div class="ab-stat-val" id="abChunkStats">0 / 0</div>
+                </div>
+                <div class="ab-stat-card">
+                    <div class="ab-stat-label">⏳ ETA</div>
+                    <div class="ab-stat-val" id="abEtaText">calculating...</div>
+                </div>
+                <div class="ab-stat-card">
+                    <div class="ab-stat-label">⏱ Elapsed</div>
+                    <div class="ab-stat-val" id="abElapsedText">0s</div>
+                </div>
+                <div class="ab-stat-card">
+                    <div class="ab-stat-label">Status</div>
+                    <div class="ab-stat-val" id="abStatusBadge">Working</div>
+                </div>
+            </div>
+
+            <div class="ab-preview" id="abCurrentPreview">Waiting to start...</div>
+            <div class="ab-error-box" id="abErrorBox" style="display: none;"></div>
+        </div>
+
+        <div class="modal-actions">
+            <button type="button" class="btn-cancel" id="abCloseBtn">Close</button>
+            <button type="button" class="btn-danger" id="abCancelJobBtn" style="display: none;">⏹ Cancel</button>
+            <button type="button" class="btn-primary" id="abStartBtn">🚀 Start Export</button>
+            <button type="button" class="btn-cancel" id="abOpenFolderBtn" style="display: none;">📂 Folder</button>
+            <a class="ab-link-btn btn-primary" id="abDownloadBtn" href="#" download style="display: none;">⬇ Download MP3</a>
+        </div>
+    </div>
+</div>
 
 <!-- MODAL: Table of Contents (Оглавление) -->
 <div class="modal-overlay hidden" id="tocModal">
@@ -2603,6 +2781,209 @@
         const remainingSec = remainingChars / charsPerSec / currentPlaybackRate;
         timeInfo.textContent = '⏱ ~' + formatTime(remainingSec);
     }
+
+    // ================= 📚 AUDIOBOOK BUILDER =================
+    const makeBookBtn = document.getElementById('makeBookBtn');
+    const makeBookBtnLabel = document.getElementById('makeBookBtnLabel');
+    const audiobookModal = document.getElementById('audiobookModal');
+    const abBookTitle = document.getElementById('abBookTitle');
+    const abTotalChunks = document.getElementById('abTotalChunks');
+    const abVoiceLabel = document.getElementById('abVoiceLabel');
+    const abSetupSection = document.getElementById('abSetupSection');
+    const abProgressSection = document.getElementById('abProgressSection');
+    const abPauseSelect = document.getElementById('abPauseSelect');
+    const abPhaseText = document.getElementById('abPhaseText');
+    const abPercentText = document.getElementById('abPercentText');
+    const abProgressFill = document.getElementById('abProgressFill');
+    const abChunkStats = document.getElementById('abChunkStats');
+    const abEtaText = document.getElementById('abEtaText');
+    const abElapsedText = document.getElementById('abElapsedText');
+    const abStatusBadge = document.getElementById('abStatusBadge');
+    const abCurrentPreview = document.getElementById('abCurrentPreview');
+    const abErrorBox = document.getElementById('abErrorBox');
+    const abCloseBtn = document.getElementById('abCloseBtn');
+    const abCancelJobBtn = document.getElementById('abCancelJobBtn');
+    const abStartBtn = document.getElementById('abStartBtn');
+    const abOpenFolderBtn = document.getElementById('abOpenFolderBtn');
+    const abDownloadBtn = document.getElementById('abDownloadBtn');
+
+    let activeAudiobookJobId = null;
+    let audiobookPollTimer = null;
+    let audiobookIsBusy = false;
+
+    function resetAudiobookModalToSetup() {
+        abSetupSection.style.display = 'block';
+        abProgressSection.style.display = 'none';
+        abErrorBox.style.display = 'none';
+        abStartBtn.style.display = 'inline-flex';
+        abCancelJobBtn.style.display = 'none';
+        abDownloadBtn.style.display = 'none';
+        abOpenFolderBtn.style.display = 'none';
+        abCloseBtn.textContent = 'Close';
+    }
+
+    function openAudiobookModal() {
+        if (!audiobookIsBusy && !readingUnits.length) {
+            statusInfo.textContent = '⚠️ Load a file or paste text first';
+            return;
+        }
+        if (!audiobookIsBusy) {
+            const selectedOpt = voiceSelect.options[voiceSelect.selectedIndex];
+            abBookTitle.textContent = deckBookTitle.textContent || bookKey || 'Audiobook';
+            abTotalChunks.textContent = readingUnits.length;
+            abVoiceLabel.textContent = selectedOpt ? selectedOpt.text : voiceSelect.value;
+            resetAudiobookModalToSetup();
+        }
+        audiobookModal.classList.remove('hidden');
+    }
+
+    makeBookBtn.addEventListener('click', openAudiobookModal);
+    abCloseBtn.addEventListener('click', () => audiobookModal.classList.add('hidden'));
+    audiobookModal.addEventListener('click', (e) => {
+        if (e.target === audiobookModal) audiobookModal.classList.add('hidden');
+    });
+
+    abStartBtn.addEventListener('click', async () => {
+        if (!readingUnits.length) return;
+        if (isPlaying) stop();
+
+        abSetupSection.style.display = 'none';
+        abProgressSection.style.display = 'block';
+        abErrorBox.style.display = 'none';
+        abStartBtn.style.display = 'none';
+        abDownloadBtn.style.display = 'none';
+        abOpenFolderBtn.style.display = 'none';
+        abCancelJobBtn.style.display = 'inline-flex';
+        abCancelJobBtn.disabled = false;
+        abCloseBtn.textContent = 'Minimize';
+
+        abPhaseText.textContent = 'Starting task...';
+        abPercentText.textContent = '0%';
+        abProgressFill.style.width = '0%';
+        abChunkStats.textContent = `0 / ${readingUnits.length}`;
+        abEtaText.textContent = 'calculating...';
+        abElapsedText.textContent = '0s';
+        abStatusBadge.textContent = 'Running';
+        abCurrentPreview.textContent = 'Preparing TTS engine...';
+
+        try {
+            const res = await fetch('/api/audiobook/start', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    book_name: bookKey || deckBookTitle.textContent || 'audiobook',
+                    chunks: readingUnits.map(u => u.text),
+                    voice: voiceSelect.value,
+                    pause_ms: parseInt(abPauseSelect.value, 10) || 0
+                })
+            });
+            const data = await res.json();
+            if (!data.success) {
+                throw new Error(data.error || 'Failed to start audiobook export');
+            }
+            activeAudiobookJobId = data.job_id;
+            audiobookIsBusy = true;
+            makeBookBtn.classList.add('busy');
+            makeBookBtnLabel.textContent = '0%';
+            startAudiobookPolling();
+        } catch (err) {
+            abErrorBox.textContent = '❌ ' + err.message;
+            abErrorBox.style.display = 'block';
+            abCancelJobBtn.style.display = 'none';
+            abStartBtn.style.display = 'inline-flex';
+            abCloseBtn.textContent = 'Close';
+        }
+    });
+
+    function startAudiobookPolling() {
+        clearInterval(audiobookPollTimer);
+        audiobookPollTimer = setInterval(pollAudiobookStatus, 1000);
+        pollAudiobookStatus();
+    }
+
+    async function pollAudiobookStatus() {
+        if (!activeAudiobookJobId) return;
+        try {
+            const res = await fetch(`/api/audiobook/status/${activeAudiobookJobId}`);
+            const data = await res.json();
+            if (!data.success) return;
+
+            const pct = Math.min(100, Math.max(0, data.percent || 0));
+            const leftChunks = Math.max(0, (data.total_chunks || 0) - (data.done_chunks || 0));
+
+            abPhaseText.textContent = data.phase || 'Processing...';
+            abPercentText.textContent = `${pct.toFixed(1)}%`;
+            abProgressFill.style.width = `${pct}%`;
+            abChunkStats.textContent = `${data.done_chunks} / ${data.total_chunks} (${leftChunks} left)`;
+            abElapsedText.textContent = formatTime(data.elapsed_sec || 0);
+
+            if (data.status === 'merging') {
+                abEtaText.textContent = 'merging...';
+                abStatusBadge.textContent = 'FFmpeg';
+                makeBookBtnLabel.textContent = 'MP3...';
+            } else if (data.eta_sec !== null && data.eta_sec !== undefined && data.done_chunks > 0) {
+                abEtaText.textContent = '~' + formatTime(data.eta_sec);
+                abStatusBadge.textContent = 'TTS';
+                makeBookBtnLabel.textContent = `${Math.round(pct)}%`;
+            } else {
+                abEtaText.textContent = 'calculating...';
+                abStatusBadge.textContent = 'Loading';
+                makeBookBtnLabel.textContent = '...';
+            }
+
+            if (data.current_text) {
+                abCurrentPreview.textContent = '«' + data.current_text + '»';
+            }
+
+            if (data.status === 'done') {
+                clearInterval(audiobookPollTimer);
+                audiobookIsBusy = false;
+                makeBookBtn.classList.remove('busy');
+                makeBookBtnLabel.textContent = 'Book';
+
+                abStatusBadge.textContent = '✅ Done';
+                abEtaText.textContent = '0s';
+                abProgressFill.style.width = '100%';
+                abPercentText.textContent = '100%';
+                abCurrentPreview.textContent = `Saved: ${data.output_filename}`;
+
+                abCancelJobBtn.style.display = 'none';
+                abDownloadBtn.href = data.download_url;
+                abDownloadBtn.setAttribute('download', data.output_filename || 'audiobook.mp3');
+                abDownloadBtn.style.display = 'inline-flex';
+                abOpenFolderBtn.style.display = 'inline-flex';
+                abCloseBtn.textContent = 'Close';
+                statusInfo.textContent = '📚 Audiobook ready!';
+            } else if (data.status === 'error' || data.status === 'cancelled') {
+                clearInterval(audiobookPollTimer);
+                audiobookIsBusy = false;
+                makeBookBtn.classList.remove('busy');
+                makeBookBtnLabel.textContent = 'Book';
+
+                abStatusBadge.textContent = data.status === 'cancelled' ? 'Cancelled' : 'Error';
+                abCancelJobBtn.style.display = 'none';
+                abStartBtn.style.display = 'inline-flex';
+                abCloseBtn.textContent = 'Close';
+                if (data.error) {
+                    abErrorBox.textContent = '❌ ' + data.error;
+                    abErrorBox.style.display = 'block';
+                }
+            }
+        } catch (_) {}
+    }
+
+    abCancelJobBtn.addEventListener('click', async () => {
+        if (!activeAudiobookJobId) return;
+        abCancelJobBtn.disabled = true;
+        abPhaseText.textContent = 'Cancelling...';
+        try {
+            await fetch(`/api/audiobook/cancel/${activeAudiobookJobId}`, { method: 'POST' });
+        } catch (_) {}
+    });
+
+    abOpenFolderBtn.addEventListener('click', () => {
+        fetch('/api/audiobook/open-folder', { method: 'POST' }).catch(() => {});
+    });
 
     // ================= ОГЛАВЛЕНИЕ (TOC) =================
     function openTocModal() {
