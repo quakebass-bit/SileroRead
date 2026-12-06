@@ -17,6 +17,7 @@
     
     <!-- UI & Reading Fonts -->
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@500;600;700;800&family=JetBrains+Mono:wght@500;600;700&family=Lora:ital,wght@0,400;0,600;1,400&display=swap">
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Google+Sans:400,500,700&display=swap">
     
     <script src="https://cdnjs.cloudflare.com/ajax/libs/marked/12.0.0/marked.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.6.0/mammoth.browser.min.js"></script>
@@ -397,6 +398,70 @@
             color: var(--text-main);
             min-width: 52px;
             text-align: right;
+        }
+
+        /* 🎭 DIALOGUE CAST POPOVER */
+        .cast-popover {
+            position: fixed;
+            top: 90px;
+            left: 12px;
+            background: var(--bg-surface);
+            border: 1px solid var(--border-color);
+            box-shadow: 0 8px 24px rgba(0,0,0,0.6);
+            padding: 12px 14px;
+            border-radius: var(--radius-sm);
+            z-index: 9999;
+            width: 270px;
+            max-width: calc(100vw - 24px);
+            max-height: 70vh;
+            overflow-y: auto;
+        }
+        .cast-popover.hidden { display: none; }
+        .cast-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 10px;
+            gap: 8px;
+        }
+        .cast-title {
+            font-size: 13px;
+            font-weight: 700;
+            color: var(--text-main);
+        }
+        .cast-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            padding: 6px 0;
+            border-top: 1px solid var(--border-color);
+        }
+        .cast-role-name {
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 12px;
+            font-weight: 700;
+            color: var(--accent-cyan);
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+            max-width: 95px;
+        }
+        .cast-voice-select {
+            flex: 1;
+            min-width: 0;
+            max-width: 145px;
+        }
+        .speaker-badge {
+            font-family: 'JetBrains Mono', monospace;
+            font-weight: 800;
+            font-size: 0.85em;
+            color: var(--accent-cyan);
+            margin-right: 4px;
+        }
+        .stage-direction {
+            color: var(--text-muted);
+            font-style: italic;
         }
 
         /* 🌙 SLEEP POPOVER */
@@ -1252,6 +1317,7 @@
             <option value="'Lora', Georgia, serif">📖 Lora (Serif)</option>
             <option value="Georgia, serif">📜 Georgia (Serif)</option>
             <option value="'Times New Roman', Times, serif">🏛️ Times (Serif)</option>
+            <option value="'Google Sans', 'Plus Jakarta Sans', sans-serif">✨ Google Sans</option>
             <option value="'Plus Jakarta Sans', sans-serif">🔤 Modern (Sans-serif)</option>
             <option value="'JetBrains Mono', monospace">💻 Mono (Monospace)</option>
         </select>
@@ -1267,6 +1333,7 @@
         <button class="icon-action-btn" id="tocBtn" title="Table of Contents">📑</button>
         <button class="icon-action-btn" id="addBookmarkBtn" title="Add bookmark">⭐</button>
         <button class="icon-action-btn" id="showBookmarksBtn" title="Bookmarks list">📌</button>
+        <button class="icon-action-btn" id="castToggleBtn" title="Dialogue Multi-Voice Cast">🎭 Cast</button>
         <button class="icon-action-btn" id="eqToggleBtn" title="5-Band Equalizer">🎚️ EQ</button>
         <button class="icon-action-btn" id="sleepBtn" title="Sleep mode">🌙</button>
         <button class="icon-action-btn" id="lockBtn" style="color:var(--accent-amber);" title="Lock Screen">🔒</button>
@@ -1285,6 +1352,18 @@
         <button class="icon-action-btn" id="btnFontMinus" style="padding: 0 10px;">A-</button>
         <span class="font-size-val" id="fontSizeDisp">19px</span>
         <button class="icon-action-btn" id="btnFontPlus" style="padding: 0 10px;">A+</button>
+    </div>
+
+    <!-- Popover: Dialogue Multi-Voice Cast -->
+    <div class="cast-popover hidden" id="castPopover">
+        <div class="cast-header">
+            <span class="cast-title">🎭 Dialogue Voices</span>
+            <button type="button" class="icon-action-btn" id="castEnabledBtn" style="height:26px; font-size:11px;">ON</button>
+        </div>
+        <div style="font-size:11px; color:var(--text-muted); margin-bottom:8px;">
+            Format: <code>[NAME]: line</code> · Stage notes <code>(...)</code> are muted.
+        </div>
+        <div id="castListContainer"></div>
     </div>
 
     <!-- Popover: 5-Band Equalizer -->
@@ -1506,6 +1585,120 @@
     let allBlocks = []; 
     let textParagraphs = []; 
     let tocItems = []; // [{ title, level, paragraphIndex }]
+
+    // ================= 🎭 DIALOGUE CAST STATE =================
+    let castEnabled = localStorage.getItem('sileroread-cast-enabled') !== 'false';
+    let detectedSpeakers = []; // ['NARRATOR', 'MARK', 'CLAIRE', ...]
+    let speakerVoiceMap = {};
+    try {
+        const savedCast = JSON.parse(localStorage.getItem('sileroread-cast-map'));
+        if (savedCast && typeof savedCast === 'object') speakerVoiceMap = savedCast;
+    } catch (_) {}
+
+    const FEMALE_NAME_HINTS = new Set([
+        'CLAIRE', 'SARAH', 'EMMA', 'ANNA', 'MARIA', 'LISA', 'KATE', 'JANE', 'LUCY', 'AMY',
+        'ELENA', 'OLGA', 'NATASHA', 'SOPHIA', 'CHLOE', 'MIA', 'ELLA', 'GRACE', 'HANNAH',
+        'ALICE', 'ISABELLA', 'LILY', 'NICOLE', 'BELLA', 'JESSICA', 'NOVA', 'MOM', 'MOTHER', 'WIFE', 'GIRL', 'WOMAN'
+    ]);
+    const FEMALE_VOICE_POOL = ['kokoro-af_heart', 'kokoro-af_bella', 'kokoro-af_sarah', 'kokoro-af_nicole', 'kokoro-af_nova', 'kokoro-af_sky'];
+    const MALE_VOICE_POOL = ['kokoro-am_michael', 'kokoro-am_fenrir', 'kokoro-am_puck', 'kokoro-am_adam', 'kokoro-am_liam', 'kokoro-am_echo'];
+    const DEFAULT_NARRATOR_VOICE = 'kokoro-am_onyx';
+
+    function stripStageDirectionsForTTS(str) {
+        return (str || '').replace(/\([^()]{1,140}\)/g, ' ').replace(/\s+/g, ' ').trim();
+    }
+
+    function extractSpeakerTag(rawText) {
+        const clean = (rawText || '').trim();
+        const m = clean.match(/^\[([A-Za-zА-Яа-яЁё0-9 _.-]{1,30})\]\s*:\s*(.+)$/s);
+        if (m) {
+            const speaker = m[1].trim().toUpperCase();
+            const dialogueBody = m[2].trim();
+            const ttsText = stripStageDirectionsForTTS(dialogueBody) || dialogueBody;
+            return { speaker, dialogueBody, ttsText };
+        }
+        return { speaker: 'NARRATOR', dialogueBody: clean, ttsText: clean };
+    }
+
+    function autoAssignVoicesForSpeakers(speakers) {
+        let fIdx = 0;
+        let mIdx = 0;
+        speakers.forEach(sp => {
+            if (speakerVoiceMap[sp]) return;
+            if (sp === 'NARRATOR') {
+                speakerVoiceMap[sp] = DEFAULT_NARRATOR_VOICE;
+                return;
+            }
+            const firstWord = sp.split(/\s+/)[0];
+            const isFemale = FEMALE_NAME_HINTS.has(firstWord) || (/[АЯA]$/.test(firstWord) && !['JOSHUA', 'NOAH', 'LUCA', 'NIKITA', 'MISHA', 'SASHA'].includes(firstWord));
+            if (isFemale) {
+                speakerVoiceMap[sp] = FEMALE_VOICE_POOL[fIdx % FEMALE_VOICE_POOL.length];
+                fIdx++;
+            } else {
+                speakerVoiceMap[sp] = MALE_VOICE_POOL[mIdx % MALE_VOICE_POOL.length];
+                mIdx++;
+            }
+        });
+        localStorage.setItem('sileroread-cast-map', JSON.stringify(speakerVoiceMap));
+    }
+
+    function getVoiceForSpeaker(speaker) {
+        if (!castEnabled || detectedSpeakers.length <= 1) return voiceSelect.value;
+        return speakerVoiceMap[speaker] || voiceSelect.value;
+    }
+
+    function renderCastPopoverUI() {
+        const container = document.getElementById('castListContainer');
+        const enabledBtn = document.getElementById('castEnabledBtn');
+        const toggleBtn = document.getElementById('castToggleBtn');
+        if (!container || !enabledBtn) return;
+
+        enabledBtn.textContent = castEnabled ? 'ON' : 'OFF';
+        enabledBtn.style.color = castEnabled ? 'var(--accent-cyan)' : 'var(--text-muted)';
+        if (toggleBtn) {
+            const activeDialogue = castEnabled && detectedSpeakers.length > 1;
+            toggleBtn.style.color = activeDialogue ? 'var(--accent-cyan)' : '';
+        }
+
+        if (!detectedSpeakers.length) {
+            container.innerHTML = '<div style="font-size:12px; color:var(--text-muted); padding:8px 0;">Load a dialogue with [NAME]: tags to assign voices.</div>';
+            return;
+        }
+
+        const optionsHtml = voiceSelect.innerHTML;
+        container.innerHTML = detectedSpeakers.map(sp => {
+            const label = sp === 'NARRATOR' ? '📖 Narrator' : `🗣 ${sp}`;
+            return `
+                <div class="cast-row">
+                    <span class="cast-role-name" title="${escapeHtml(sp)}">${escapeHtml(label)}</span>
+                    <select class="modern-select cast-voice-select" data-speaker="${escapeHtml(sp)}">
+                        ${optionsHtml}
+                    </select>
+                </div>
+            `;
+        }).join('');
+
+        container.querySelectorAll('.cast-voice-select').forEach(sel => {
+            const sp = sel.getAttribute('data-speaker');
+            if (speakerVoiceMap[sp]) sel.value = speakerVoiceMap[sp];
+            sel.addEventListener('change', () => {
+                speakerVoiceMap[sp] = sel.value;
+                localStorage.setItem('sileroread-cast-map', JSON.stringify(speakerVoiceMap));
+                refreshUnitVoices();
+                if (isPlaying) {
+                    playlist = [];
+                    lastRequestedUnitIndex = currentUnitIndex - 1;
+                    if (!isFetching) fetchNext();
+                }
+            });
+        });
+    }
+
+    function refreshUnitVoices() {
+        readingUnits.forEach(u => {
+            u.voice = getVoiceForSpeaker(u.speaker || 'NARRATOR');
+        });
+    }
     let currentIndex = 0; // Индекс текущего абзаца
     
     // Единицы чтения: плоский массив под-кусков (чанков)
@@ -1972,10 +2165,19 @@
             const text = norm(el.textContent);
             if (!text) return;
             const idx = pIndex++;
+            const parsedRole = extractSpeakerTag(text);
+            let styledHtml = el.innerHTML;
+            if (parsedRole.speaker !== 'NARRATOR') {
+                styledHtml = styledHtml
+                    .replace(/^((?:<strong>)?\[[^\]]+\]\s*:(?:<\/strong>)?)/i, '<span class="speaker-badge">$1</span>')
+                    .replace(/\(([^()]{1,140})\)/g, '<span class="stage-direction">($1)</span>');
+            }
             const block = {
                 type: 'text',
                 text: text,
-                html: el.innerHTML,
+                ttsText: parsedRole.ttsText,
+                speaker: parsedRole.speaker,
+                html: styledHtml,
                 className: className || '',
                 index: idx
             };
@@ -2046,7 +2248,21 @@
                     textParagraphs.push(block);
                     tocItems.push({ title: cleanTitle, level: lvl, paragraphIndex: idx });
                 } else {
-                    const block = { type: 'text', text: raw, index: idx };
+                    const parsedRole = extractSpeakerTag(raw);
+                    let styledHtml = null;
+                    if (parsedRole.speaker !== 'NARRATOR') {
+                        styledHtml = escapeHtml(raw)
+                            .replace(/^(\[[^\]]+\]\s*:)/, '<span class="speaker-badge">$1</span>')
+                            .replace(/\(([^()]{1,140})\)/g, '<span class="stage-direction">($1)</span>');
+                    }
+                    const block = {
+                        type: 'text',
+                        text: raw,
+                        ttsText: parsedRole.ttsText,
+                        speaker: parsedRole.speaker,
+                        html: styledHtml,
+                        index: idx
+                    };
                     allBlocks.push(block);
                     textParagraphs.push(block);
                 }
@@ -2144,8 +2360,14 @@
         let unitCounter = 0;
         statusInfo.textContent = "Splitting into sentences...";
 
+        const spSet = new Set();
+        textParagraphs.forEach(p => spSet.add(p.speaker || 'NARRATOR'));
+        detectedSpeakers = Array.from(spSet);
+        autoAssignVoicesForSpeakers(detectedSpeakers);
+        renderCastPopoverUI();
+
         try {
-            const rawParagraphs = textParagraphs.map(p => p.text);
+            const rawParagraphs = textParagraphs.map(p => (p.ttsText !== undefined ? p.ttsText : p.text));
             const res = await fetch('/api/split', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
@@ -2155,11 +2377,15 @@
 
             if (data.results && data.results.length === textParagraphs.length) {
                 for (let i = 0; i < textParagraphs.length; i++) {
+                    const sp = textParagraphs[i].speaker || 'NARRATOR';
+                    const v = getVoiceForSpeaker(sp);
                     const chunks = data.results[i];
                     for (const ch of chunks) {
                         readingUnits.push({
                             unitIndex: unitCounter++,
                             paragraphIndex: textParagraphs[i].index,
+                            speaker: sp,
+                            voice: v,
                             text: ch
                         });
                     }
@@ -2176,10 +2402,13 @@
     function fallbackSplit(unitCounter) {
         readingUnits = [];
         for (const p of textParagraphs) {
+            const sp = p.speaker || 'NARRATOR';
             readingUnits.push({
                 unitIndex: unitCounter++,
                 paragraphIndex: p.index,
-                text: p.text
+                speaker: sp,
+                voice: getVoiceForSpeaker(sp),
+                text: (p.ttsText !== undefined ? p.ttsText : p.text)
             });
         }
     }
@@ -2526,7 +2755,7 @@
 
         const fd = new FormData();
         fd.append('text', item.text);
-        fd.append('voice', voiceSelect.value);
+        fd.append('voice', item.voice || voiceSelect.value);
 
         fetchAbortController = new AbortController();
         clearTimeout(fetchTimeoutId);
@@ -2831,7 +3060,8 @@
             const selectedOpt = voiceSelect.options[voiceSelect.selectedIndex];
             abBookTitle.textContent = deckBookTitle.textContent || bookKey || 'Audiobook';
             abTotalChunks.textContent = readingUnits.length;
-            abVoiceLabel.textContent = selectedOpt ? selectedOpt.text : voiceSelect.value;
+            const isMultiCast = castEnabled && detectedSpeakers.length > 1;
+            abVoiceLabel.textContent = isMultiCast ? `🎭 Multi-Voice (${detectedSpeakers.length} roles)` : (selectedOpt ? selectedOpt.text : voiceSelect.value);
             resetAudiobookModalToSetup();
         }
         audiobookModal.classList.remove('hidden');
@@ -2873,6 +3103,7 @@
                 body: JSON.stringify({
                     book_name: bookKey || deckBookTitle.textContent || 'audiobook',
                     chunks: readingUnits.map(u => u.text),
+                    voices: readingUnits.map(u => u.voice || voiceSelect.value),
                     voice: voiceSelect.value,
                     pause_ms: parseInt(abPauseSelect.value, 10) || 0
                 })
@@ -3741,6 +3972,56 @@
 
     detectEQPreset();
     applyEQState();
+
+    // ================= 🎭 CAST POPOVER EVENTS =================
+    const castToggleBtn = document.getElementById('castToggleBtn');
+    const castPopover = document.getElementById('castPopover');
+    const castEnabledBtn = document.getElementById('castEnabledBtn');
+
+    if (castToggleBtn && castPopover) {
+        castToggleBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            speedPopover.classList.add('hidden');
+            fontSizePopover.classList.add('hidden');
+            eqPopover.classList.add('hidden');
+            if (typeof sleepPopover !== 'undefined') sleepPopover.classList.add('hidden');
+            renderCastPopoverUI();
+            positionPopoverUnderBtn(castToggleBtn, castPopover);
+            castPopover.classList.toggle('hidden');
+        });
+
+        document.addEventListener('click', (e) => {
+            if (!castPopover.contains(e.target) && e.target !== castToggleBtn) {
+                castPopover.classList.add('hidden');
+            }
+        });
+
+        speedToggleBtn.addEventListener('click', () => castPopover.classList.add('hidden'));
+        fontSizeToggleBtn.addEventListener('click', () => castPopover.classList.add('hidden'));
+        eqToggleBtn.addEventListener('click', () => castPopover.classList.add('hidden'));
+        if (sleepBtn) sleepBtn.addEventListener('click', () => castPopover.classList.add('hidden'));
+    }
+
+    if (castEnabledBtn) {
+        castEnabledBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            castEnabled = !castEnabled;
+            localStorage.setItem('sileroread-cast-enabled', String(castEnabled));
+            refreshUnitVoices();
+            renderCastPopoverUI();
+            if (isPlaying) {
+                playlist = [];
+                lastRequestedUnitIndex = currentUnitIndex - 1;
+                if (!isFetching) fetchNext();
+            }
+        });
+    }
+
+    voiceSelect.addEventListener('change', () => {
+        refreshUnitVoices();
+    });
+
+    renderCastPopoverUI();
 
     // 8. Service Worker Registration
     if ('serviceWorker' in navigator) {
