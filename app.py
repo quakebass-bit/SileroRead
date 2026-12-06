@@ -2,6 +2,7 @@ import os
 import glob
 import time
 import json
+import uuid
 import shutil
 import hashlib
 import re
@@ -11,7 +12,7 @@ import ctypes
 import subprocess
 import wave
 os.environ.setdefault('OMP_NUM_THREADS', '4')
-from threading import RLock, Lock
+from threading import RLock, Lock, Thread
 from flask import Flask, render_template, request, jsonify, send_from_directory
 
 # ================= KOKORO (EN) =================
@@ -199,6 +200,26 @@ CACHE_TTL_SECONDS = 600
 
 os.makedirs(AUDIO_DIR, exist_ok=True)
 os.makedirs(MODELS_DIR, exist_ok=True)
+
+if os.path.isdir('/sdcard/Music/Youtube/1'):
+    AUDIOBOOKS_DIR = '/sdcard/Music/Youtube/1/audiobooks'
+else:
+    AUDIOBOOKS_DIR = os.path.join(BASE_DIR, 'audiobooks')
+os.makedirs(AUDIOBOOKS_DIR, exist_ok=True)
+
+
+def find_ffmpeg_executable():
+    exe_name = 'ffmpeg.exe' if os.name == 'nt' else 'ffmpeg'
+    for candidate in (
+        os.path.join(BASE_DIR, exe_name),
+        os.path.join(BASE_DIR, 'bin', exe_name),
+    ):
+        if os.path.isfile(candidate):
+            return candidate
+    return shutil.which(exe_name) or shutil.which('ffmpeg') or exe_name
+
+
+FFMPEG_BIN = find_ffmpeg_executable()
 
 # ================= LOCK'И =================
 silero_lock = RLock()
@@ -537,6 +558,169 @@ def save_bookmarks_data(data):
         json.dump(data, f, ensure_ascii=False, indent=4)
 
 
+# ================= AUDIOBOOK BUILDER =================
+audiobook_jobs = {}
+jobs_lock = Lock()
+
+
+def sanitize_filename(name: str) -> str:
+    base = os.path.splitext(name or 'audiobook')[0]
+    safe = re.sub(r'[\\/:*?"<>|]+', '_', base).strip(' ._')
+    return (safe or 'audiobook')[:80]
+
+
+def make_silence_wav(path: str, duration_ms: int, sample_rate: int = 24000):
+    n_samples = int(sample_rate * max(0, duration_ms) / 1000.0)
+    with wave.open(path, 'wb') as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        wf.writeframes(b'\x00\x00' * n_samples)
+
+
+def synthesize_chunk_to_wav(text: str, voice: str, output_path: str):
+    # Synthesizes a single chunk using Kokoro, Silero, or Piper.
+    if voice.startswith('kokoro-'):
+        kokoro_voice = voice.replace('kokoro-', '')
+        tts_text = normalize_en_text(text)
+        if not _has_speakable_chars(tts_text):
+            tts_text = text.strip()
+        synthesize_kokoro(text=tts_text, kokoro_voice=kokoro_voice, output_path=output_path)
+        return
+
+    if voice in SILERO_VOICES:
+        speaker_name = voice.replace('silero-', '')
+        is_english = speaker_name.startswith('en_')
+        tts_text = normalize_en_text(text) if is_english else normalize_text(text)
+        if not _has_speakable_chars(tts_text):
+            tts_text = text.strip()
+        synthesize_silero(text=tts_text, voice_id=speaker_name, output_path=output_path)
+        return
+
+    if voice in MODELS:
+        model_path = os.path.join(MODELS_DIR, MODELS[voice])
+        if not os.path.exists(model_path):
+            raise FileNotFoundError(f"Model {MODELS[voice]} not found")
+        tts_text = normalize_en_text(text) if voice.startswith('piper-en') else normalize_text(text)
+        if not _has_speakable_chars(tts_text):
+            tts_text = text.strip()
+        cmd = [PIPER_CMD, '--model', model_path, '--output_file', output_path]
+        result = subprocess.run(cmd, input=tts_text.encode('utf-8'), capture_output=True, timeout=60)
+        if result.returncode != 0:
+            raise RuntimeError(result.stderr.decode('utf-8', errors='ignore'))
+        return
+
+    raise ValueError(f"Unknown voice: {voice}")
+
+
+def _run_audiobook_job(job_id: str, book_name: str, chunks: list, voice: str, pause_ms: int, chunk_voices: list = None):
+    tmp_dir = os.path.join(AUDIOBOOKS_DIR, f"_tmp_{job_id}")
+    os.makedirs(tmp_dir, exist_ok=True)
+    started_at = time.time()
+    total = len(chunks)
+    wav_files = []
+    detected_sr = 24000
+
+    try:
+        with jobs_lock:
+            audiobook_jobs[job_id]['phase'] = 'Synthesizing chunks...'
+
+        gen_started_at = time.time()
+        for idx, chunk_text in enumerate(chunks):
+            with jobs_lock:
+                if audiobook_jobs[job_id]['cancel_requested']:
+                    audiobook_jobs[job_id]['status'] = 'cancelled'
+                    audiobook_jobs[job_id]['phase'] = 'Cancelled by user'
+                    return
+                audiobook_jobs[job_id]['current_text'] = chunk_text[:90]
+
+            out_wav = os.path.join(tmp_dir, f"chunk_{idx:05d}.wav")
+            current_chunk_voice = (chunk_voices[idx] if chunk_voices and idx < len(chunk_voices) and chunk_voices[idx] else voice)
+            synthesize_chunk_to_wav(chunk_text, current_chunk_voice, out_wav)
+            wav_files.append(out_wav)
+
+            if idx == 0 and os.path.exists(out_wav):
+                try:
+                    with wave.open(out_wav, 'rb') as wf:
+                        detected_sr = wf.getframerate()
+                except Exception:
+                    detected_sr = 24000
+
+            done = idx + 1
+            elapsed = time.time() - gen_started_at
+            avg_per_chunk = elapsed / done
+            eta_sec = max(0.0, avg_per_chunk * (total - done))
+            percent = round((done / total) * 100, 1)
+
+            with jobs_lock:
+                job = audiobook_jobs[job_id]
+                job['done_chunks'] = done
+                job['percent'] = percent
+                job['elapsed_sec'] = round(time.time() - started_at, 1)
+                job['eta_sec'] = round(eta_sec, 1)
+
+            if done % 10 == 0 or done == total:
+                print(f"📚 [{job_id[:6]}] {done}/{total} ({percent}%) | ETA: {int(eta_sec)}s", flush=True)
+
+        with jobs_lock:
+            audiobook_jobs[job_id]['status'] = 'merging'
+            audiobook_jobs[job_id]['phase'] = 'Merging into MP3 via FFmpeg...'
+            audiobook_jobs[job_id]['eta_sec'] = 0
+
+        concat_list_path = os.path.join(tmp_dir, 'concat.txt')
+        silence_path = None
+        if pause_ms > 0:
+            silence_path = os.path.join(tmp_dir, 'silence.wav')
+            make_silence_wav(silence_path, pause_ms, sample_rate=detected_sr)
+
+        with open(concat_list_path, 'w', encoding='utf-8') as f:
+            for i, wf_path in enumerate(wav_files):
+                safe_p = wf_path.replace('\\', '/').replace("'", "'\\''")
+                f.write(f"file '{safe_p}'\n")
+                if silence_path and i < len(wav_files) - 1:
+                    safe_s = silence_path.replace('\\', '/').replace("'", "'\\''")
+                    f.write(f"file '{safe_s}'\n")
+
+        timestamp = time.strftime("%Y%m%d_%H%M%S")
+        safe_title = sanitize_filename(book_name)
+        out_filename = f"{safe_title}_{timestamp}.mp3"
+        out_filepath = os.path.join(AUDIOBOOKS_DIR, out_filename)
+
+        cmd = [
+            FFMPEG_BIN, '-y',
+            '-f', 'concat', '-safe', '0',
+            '-i', concat_list_path,
+            '-ar', str(detected_sr), '-ac', '1',
+            '-c:a', 'libmp3lame', '-b:a', '192k',
+            out_filepath
+        ]
+        proc = subprocess.run(cmd, capture_output=True, text=True)
+        if proc.returncode != 0:
+            raise RuntimeError(f"FFmpeg error: {proc.stderr[-400:]}")
+
+        with jobs_lock:
+            job = audiobook_jobs[job_id]
+            job['status'] = 'done'
+            job['phase'] = 'Done!'
+            job['percent'] = 100.0
+            job['elapsed_sec'] = round(time.time() - started_at, 1)
+            job['eta_sec'] = 0
+            job['output_filename'] = out_filename
+            job['download_url'] = f'/api/audiobook/download/{out_filename}'
+
+        print(f"✅ Audiobook ready: {out_filepath}", flush=True)
+
+    except Exception as e:
+        print(f"❌ Audiobook build error [{job_id[:6]}]: {e}", flush=True)
+        with jobs_lock:
+            audiobook_jobs[job_id]['status'] = 'error'
+            audiobook_jobs[job_id]['phase'] = 'Error'
+            audiobook_jobs[job_id]['error'] = str(e)
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        _force_memory_release()
+
+
 # ================= РОУТЫ =================
 @app.route('/')
 def index():
@@ -743,6 +927,94 @@ def synthesize():
         return jsonify({'success': False, 'error': str(e)}), 500
 
 
+# ================= AUDIOBOOK EXPORT ROUTES =================
+@app.route('/api/audiobook/start', methods=['POST'])
+def audiobook_start():
+    data = request.get_json(silent=True) or {}
+    book_name = data.get('book_name') or 'audiobook'
+    raw_chunks = data.get('chunks') or []
+    raw_voices = data.get('voices') or []
+    chunks = []
+    chunk_voices = []
+    for i, c in enumerate(raw_chunks):
+        if _has_speakable_chars(c):
+            chunks.append(c.strip())
+            v = raw_voices[i].strip() if i < len(raw_voices) and isinstance(raw_voices[i], str) else ''
+            chunk_voices.append(v)
+    voice = (data.get('voice') or 'silero-xenia').strip()
+    pause_ms = int(data.get('pause_ms', 300))
+
+    if not chunks:
+        return jsonify({'success': False, 'error': 'No speakable text to build audiobook'}), 400
+
+    with jobs_lock:
+        for existing in audiobook_jobs.values():
+            if existing['status'] in ('running', 'merging'):
+                return jsonify({'success': False, 'error': 'Another audiobook build is already running'}), 409
+
+        job_id = uuid.uuid4().hex
+        audiobook_jobs[job_id] = {
+            'job_id': job_id,
+            'book_name': book_name,
+            'status': 'running',
+            'phase': 'Starting...',
+            'done_chunks': 0,
+            'total_chunks': len(chunks),
+            'percent': 0.0,
+            'elapsed_sec': 0.0,
+            'eta_sec': None,
+            'current_text': '',
+            'output_filename': None,
+            'download_url': None,
+            'error': None,
+            'cancel_requested': False,
+        }
+
+    t = Thread(
+        target=_run_audiobook_job,
+        args=(job_id, book_name, chunks, voice, pause_ms, chunk_voices),
+        daemon=True
+    )
+    t.start()
+    return jsonify({'success': True, 'job_id': job_id, 'total_chunks': len(chunks)})
+
+
+@app.route('/api/audiobook/status/<job_id>', methods=['GET'])
+def audiobook_status(job_id):
+    with jobs_lock:
+        job = audiobook_jobs.get(job_id)
+        if not job:
+            return jsonify({'success': False, 'error': 'Job not found'}), 404
+        return jsonify({'success': True, **job})
+
+
+@app.route('/api/audiobook/cancel/<job_id>', methods=['POST'])
+def audiobook_cancel(job_id):
+    with jobs_lock:
+        job = audiobook_jobs.get(job_id)
+        if not job:
+            return jsonify({'success': False, 'error': 'Job not found'}), 404
+        job['cancel_requested'] = True
+        return jsonify({'success': True})
+
+
+@app.route('/api/audiobook/download/<path:filename>', methods=['GET'])
+def audiobook_download(filename):
+    return send_from_directory(AUDIOBOOKS_DIR, filename, as_attachment=True)
+
+
+@app.route('/api/audiobook/open-folder', methods=['POST'])
+def audiobook_open_folder():
+    try:
+        if os.name == 'nt':
+            os.startfile(AUDIOBOOKS_DIR)
+        elif shutil.which('xdg-open'):
+            subprocess.Popen(['xdg-open', AUDIOBOOKS_DIR])
+        return jsonify({'success': True, 'path': AUDIOBOOKS_DIR})
+    except Exception as e:
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
 if __name__ == '__main__':
     with app.app_context():
         cleanup_old_audio()
@@ -758,6 +1030,8 @@ if __name__ == '__main__':
     print(f"♻️  Silero reload: every {SILERO_RELOAD_EVERY} requests")
     print(f"🎙️  Kokoro (EN): {'✅ available' if KOKORO_AVAILABLE else '❌ disabled'}")
     print(f"🔀 EN routing: en_56 → Silero, kokoro-* → Kokoro")
+    print(f"🎬 FFmpeg:     {FFMPEG_BIN}")
+    print(f"📚 Audiobooks: {AUDIOBOOKS_DIR}")
     print("📍 UI:     http://127.0.0.1:5008")
     print("=" * 60 + "\n")
 
