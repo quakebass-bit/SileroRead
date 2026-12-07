@@ -77,7 +77,10 @@ except ImportError:
 
 def normalize_en_text(text: str) -> str:
     """Превращает цифры и спецсимволы в английские слова для Silero."""
-    if not text or not EN_NORMALIZATION_AVAILABLE:
+    if not text:
+        return text
+    text = re.sub(r"\([()]*[А-Яа-яЁё]+[()]*\)", "", text)
+    if not EN_NORMALIZATION_AVAILABLE:
         return text
     try:
         # 0. Аббревиатуры из JSON (длинные первыми)
