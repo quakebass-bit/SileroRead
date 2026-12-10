@@ -1333,6 +1333,7 @@
         <button class="icon-action-btn" id="tocBtn" title="Table of Contents">📑</button>
         <button class="icon-action-btn" id="addBookmarkBtn" title="Add bookmark">⭐</button>
         <button class="icon-action-btn" id="showBookmarksBtn" title="Bookmarks list">📌</button>
+        <button class="icon-action-btn" id="nativeTtsToggleBtn" title="Android Lite TTS: tap any word to pronounce instantly (0 CPU load)">📱 Lite EN</button>
         <button class="icon-action-btn" id="castToggleBtn" title="Dialogue Multi-Voice Cast">🎭 Cast</button>
         <button class="icon-action-btn" id="eqToggleBtn" title="5-Band Equalizer">🎚️ EQ</button>
         <button class="icon-action-btn" id="sleepBtn" title="Sleep mode">🌙</button>
@@ -1585,6 +1586,68 @@
     let allBlocks = []; 
     let textParagraphs = []; 
     let tocItems = []; // [{ title, level, paragraphIndex }]
+
+    // ================= 📱 NATIVE BROWSER / ANDROID LITE TTS =================
+    let nativeTtsMode = localStorage.getItem('sileroread-native-tts') === 'true';
+
+    function updateNativeTtsUI() {
+        const btn = document.getElementById('nativeTtsToggleBtn');
+        if (!btn) return;
+        btn.style.color = nativeTtsMode ? 'var(--accent-cyan)' : '';
+        btn.style.borderColor = nativeTtsMode ? 'var(--accent-cyan)' : '';
+    }
+
+    function getBestNativeEnglishVoice() {
+        if (!('speechSynthesis' in window)) return null;
+        const voices = window.speechSynthesis.getVoices() || [];
+        return voices.find(v => v.lang === 'en-US' && !v.localService) ||
+               voices.find(v => v.lang === 'en-US') ||
+               voices.find(v => v.lang && v.lang.toLowerCase().startsWith('en')) || null;
+    }
+
+    function speakNativeText(text, onEndCallback) {
+        if (!('speechSynthesis' in window)) {
+            statusInfo.textContent = '⚠️ Built-in TTS not supported in this browser';
+            return;
+        }
+        window.speechSynthesis.cancel();
+        const clean = (text || '').replace(/\([^()]*[А-Яа-яЁё]+[^()]*\)/g, ' ').replace(/\s+/g, ' ').trim();
+        if (!clean) {
+            if (onEndCallback) onEndCallback();
+            return;
+        }
+        const utter = new SpeechSynthesisUtterance(clean);
+        utter.lang = 'en-US';
+        utter.rate = currentPlaybackRate;
+        const v = getBestNativeEnglishVoice();
+        if (v) utter.voice = v;
+        if (onEndCallback) {
+            utter.onend = onEndCallback;
+            utter.onerror = onEndCallback;
+        }
+        window.speechSynthesis.speak(utter);
+    }
+
+    function getClickedEnglishWord(e) {
+        let node = null;
+        let offset = 0;
+        if (document.caretRangeFromPoint) {
+            const range = document.caretRangeFromPoint(e.clientX, e.clientY);
+            if (range) { node = range.startContainer; offset = range.startOffset; }
+        } else if (document.caretPositionFromPoint) {
+            const pos = document.caretPositionFromPoint(e.clientX, e.clientY);
+            if (pos) { node = pos.offsetNode; offset = pos.offset; }
+        }
+        if (!node || node.nodeType !== Node.TEXT_NODE) return '';
+        const txt = node.textContent || '';
+        const isWordChar = (ch) => /[A-Za-z'-]/.test(ch);
+        let start = offset;
+        let end = offset;
+        if (start > 0 && !isWordChar(txt[start]) && isWordChar(txt[start - 1])) start--;
+        while (start > 0 && isWordChar(txt[start - 1])) start--;
+        while (end < txt.length && isWordChar(txt[end])) end++;
+        return txt.slice(start, end).replace(/^[-']+|[-']+$/g, '');
+    }
 
     // ================= 🎭 DIALOGUE CAST STATE =================
     let castEnabled = localStorage.getItem('sileroread-cast-enabled') !== 'false';
@@ -2366,6 +2429,24 @@
         autoAssignVoicesForSpeakers(detectedSpeakers);
         renderCastPopoverUI();
 
+    const nativeTtsToggleBtn = document.getElementById('nativeTtsToggleBtn');
+    if (nativeTtsToggleBtn) {
+        nativeTtsToggleBtn.addEventListener('click', () => {
+            nativeTtsMode = !nativeTtsMode;
+            localStorage.setItem('sileroread-native-tts', String(nativeTtsMode));
+            updateNativeTtsUI();
+            if (isPlaying) stop();
+            statusInfo.textContent = nativeTtsMode
+                ? '📱 Lite EN ON: tap any word to hear pronunciation'
+                : '🎙️ Neural TTS (Kokoro / Silero) restored';
+        });
+    }
+    if ('speechSynthesis' in window) {
+        window.speechSynthesis.getVoices();
+        window.speechSynthesis.onvoiceschanged = () => window.speechSynthesis.getVoices();
+    }
+    updateNativeTtsUI();
+
         try {
             const rawParagraphs = textParagraphs.map(p => (p.ttsText !== undefined ? p.ttsText : p.text));
             const res = await fetch('/api/split', {
@@ -2457,10 +2538,22 @@
                     div.textContent = block.text;
                 }
 
-                div.onclick = () => { 
+                div.onclick = (e) => { 
                     const sel = window.getSelection();
                     if (sel && !sel.isCollapsed && sel.toString().trim().length > 0) {
                         return;
+                    }
+
+                    if (nativeTtsMode) {
+                        const word = getClickedEnglishWord(e);
+                        if (word && /[A-Za-z]/.test(word)) {
+                            currentIndex = block.index;
+                            syncCurrentUnitFromParagraph();
+                            highlightChunk(block.index, word);
+                            statusInfo.textContent = `🗣️ ${word}`;
+                            speakNativeText(word);
+                            return;
+                        }
                     }
                     
                     currentIndex = block.index; 
@@ -2571,6 +2664,11 @@
             stopBtn.style.display = 'flex';
             statusInfo.textContent = "Playing...";
 
+            if (nativeTtsMode) {
+                playNativeUnit(currentUnitIndex);
+                return;
+            }
+
             if (audioPlayer.src && audioPlayer.currentTime > 0 && !audioPlayer.ended) {
                 audioPlayer.play().catch(e => {
                     console.warn("Resume failed, re-playing from queue:", e);
@@ -2600,6 +2698,10 @@
         }
         hasPendingJump = false;
         console.log(`▶️ Старт чтения: paragraph=${currentIndex}, unit=${currentUnitIndex}/${readingUnits.length}`);
+        if (nativeTtsMode) {
+            playNativeUnit(currentUnitIndex);
+            return;
+        }
         statusInfo.textContent = "Buffering audio...";
         fetchNext();
     };
@@ -2607,6 +2709,7 @@
     pauseBtn.onclick = () => {
         releaseWakeLock();
         isPaused = true;
+        if ('speechSynthesis' in window) window.speechSynthesis.cancel();
         audioPlayer.pause();
         playBtn.style.display = 'flex';
         pauseBtn.style.display = 'none';
@@ -2634,6 +2737,7 @@
         playlist = [];
         currentPlayingItem = null;
         lastRequestedUnitIndex = -1;
+        if ('speechSynthesis' in window) window.speechSynthesis.cancel();
         audioPlayer.pause(); 
         audioPlayer.removeAttribute('src');
         playBtn.style.display = 'flex'; 
@@ -2686,6 +2790,10 @@
             pauseBtn.style.display = 'flex';
             stopBtn.style.display = 'flex';
             statusInfo.textContent = `Chunk ${targetIndex + 1} / ${readingUnits.length}`;
+            if (nativeTtsMode) {
+                playNativeUnit(targetIndex);
+                return;
+            }
             fetchNext();
         } else {
             isPlaying = false;
@@ -2736,8 +2844,36 @@
         jumpToUnit(currentUnitIndex + 1);
     };
 
+    function playNativeUnit(unitIdx) {
+        if (!isPlaying || isPaused || !nativeTtsMode) return;
+        if (unitIdx >= readingUnits.length) {
+            stop();
+            statusInfo.textContent = "Finished reading";
+            return;
+        }
+        const item = readingUnits[unitIdx];
+        currentUnitIndex = unitIdx;
+        if (currentIndex !== item.paragraphIndex) {
+            currentIndex = item.paragraphIndex;
+            saveDebounced();
+        }
+        highlightChunk(item.paragraphIndex, item.text);
+        document.querySelectorAll('.paragraph').forEach(p => p.classList.remove('active-text'));
+        const activePara = document.getElementById('p-' + item.paragraphIndex);
+        if (activePara) activePara.classList.add('active-text');
+        updateProgress();
+        statusInfo.textContent = `📱 Lite EN (${unitIdx + 1}/${readingUnits.length})`;
+        const sess = currentSessionId;
+        speakNativeText(item.text, () => {
+            if (isPlaying && !isPaused && nativeTtsMode && sess === currentSessionId) {
+                playNativeUnit(unitIdx + 1);
+            }
+        });
+    }
+
     // ================= PREFETCH С ТАЙМАУТОМ 30 СЕК И ОСТАНОВКОЙ НА ОШИБКЕ =================
     function fetchNext() {
+        if (nativeTtsMode) return;
         // ★ PAUSE_PREFETCH: prefetch работает и на паузе
         if (!isPlaying || isFetching) return;
 
